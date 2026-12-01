@@ -2,7 +2,6 @@ import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import Mtk from 'gi://Mtk';
-import St from 'gi://St';
 import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {CustomEventType} from 'resource:///org/gnome/shell/ui/swipeTracker.js';
@@ -10,8 +9,8 @@ import {TouchpadConstants} from '../constants.js';
 import {getWindowUnderPointer} from './utils/windowUnderPointer.js';
 import {getVirtualKeyboard} from './utils/keyboard.js';
 
-// how far (px) the cursor has to keep pushing once it touches a screen edge to snap the window
-const EDGE_SNAP_THRESHOLD = 15;
+// the cursor has to be this close (px) to a screen edge to snap the window, like a mouse drag
+const EDGE_PROXIMITY = 1;
 // how much of the window (px) stays on screen when the cursor drags it past a side edge
 const KEEP_VISIBLE = 60;
 
@@ -41,10 +40,7 @@ export class WindowDragGestureExtension implements ISubExtension {
     private _dragX = 0;
     private _dragY = 0;
     private _scale = 1;
-    private _overshootX = 0;
-    private _overshootY = 0;
     private _snap?: EdgeSnap;
-    private _snapPreview?: St.Widget;
     private _pointer?: Clutter.VirtualInputDevice;
     private _pointerOffsetX = 0;
     private _pointerOffsetY = 0;
@@ -71,8 +67,8 @@ export class WindowDragGestureExtension implements ISubExtension {
         this._cancelRestore();
         this._window = undefined;
         this._pointer = undefined;
-        this._snapPreview?.destroy();
-        this._snapPreview = undefined;
+        this._snap = undefined;
+        Main.wm._hideTilePreview();
     }
 
     private _handleEvent(
@@ -138,12 +134,10 @@ export class WindowDragGestureExtension implements ISubExtension {
                     multiplier *
                     this._scale *
                     TouchpadConstants.WINDOW_DRAG_MULTIPLIER;
-                const moveX = dx * speed;
-                const moveY = dy * speed;
-                this._dragX += moveX;
-                this._dragY += moveY;
+                this._dragX += dx * speed;
+                this._dragY += dy * speed;
                 // while a maximized window is being restored, just collect the movement
-                if (!this._restoring) this._moveWindow(moveX, moveY);
+                if (!this._restoring) this._moveWindow();
                 break;
             }
             case Clutter.TouchpadGesturePhase.END:
@@ -153,10 +147,8 @@ export class WindowDragGestureExtension implements ISubExtension {
                 this._state = State.NONE;
                 this._cancelRestore();
                 this._window = undefined;
-                this._snapPreview?.hide();
                 this._snap = undefined;
-                this._overshootX = 0;
-                this._overshootY = 0;
+                Main.wm._hideTilePreview();
                 if (
                     window &&
                     snap &&
@@ -179,8 +171,6 @@ export class WindowDragGestureExtension implements ISubExtension {
         this._window = window;
         this._dragX = 0;
         this._dragY = 0;
-        this._overshootX = 0;
-        this._overshootY = 0;
         this._snap = undefined;
         if (this._needsRestore(window)) {
             // restore first; the drag starts from wherever the restored window lands
@@ -258,7 +248,7 @@ export class WindowDragGestureExtension implements ISubExtension {
         this._cancelRestore();
         if (!window) return;
         this._setStartPosition(window);
-        this._moveWindow(0, 0);
+        this._moveWindow();
     }
 
     private _cancelRestore() {
@@ -273,7 +263,7 @@ export class WindowDragGestureExtension implements ISubExtension {
         this._restoring = false;
     }
 
-    private _moveWindow(moveX: number, moveY: number) {
+    private _moveWindow() {
         const window = this._window;
         if (!window) return;
 
@@ -297,20 +287,6 @@ export class WindowDragGestureExtension implements ISubExtension {
             monitor.y + monitor.height - 1
         );
 
-        // what the clamp swallowed is the push against the screen edge; it builds up while
-        // the drag keeps going that way and resets as soon as it moves back
-        this._overshootX = this._updateOvershoot(
-            this._overshootX,
-            moveX,
-            desiredX - cursorX
-        );
-        this._overshootY = this._updateOvershoot(
-            this._overshootY,
-            moveY,
-            desiredY - cursorY
-        );
-        this._updateSnap(area);
-
         // store the clamped offset so reversing direction responds immediately
         this._dragX = cursorX - this._startPointerX;
         this._dragY = cursorY - this._startPointerY;
@@ -328,6 +304,7 @@ export class WindowDragGestureExtension implements ISubExtension {
             area.y + area.height - KEEP_VISIBLE
         );
         window.move_frame(true, Math.round(x), Math.round(y));
+        this._updateSnap(window, cursorX, cursorY, monitor, area);
 
         this._pointer ??= global.stage.context
             .get_backend()
@@ -340,45 +317,45 @@ export class WindowDragGestureExtension implements ISubExtension {
         );
     }
 
-    private _updateOvershoot(current: number, move: number, excess: number) {
-        if (move === 0) return current;
-        if (excess === 0) return 0;
-        return Math.sign(current) === Math.sign(excess)
-            ? current + excess
-            : excess;
-    }
-
-    // top edge maximizes, left/right edge snaps to that half (like dragging by the titlebar)
-    private _updateSnap(area: Mtk.Rectangle) {
+    // like dragging by the titlebar: the cursor touching the top edge previews maximize,
+    // the left/right edge previews that half, using the shell's own blue tile preview
+    private _updateSnap(
+        window: Meta.Window,
+        cursorX: number,
+        cursorY: number,
+        monitor: Mtk.Rectangle,
+        area: Mtk.Rectangle
+    ) {
         let snap: EdgeSnap | undefined;
-        if (this._overshootY <= -EDGE_SNAP_THRESHOLD) snap = 'top';
-        else if (this._overshootX <= -EDGE_SNAP_THRESHOLD) snap = 'left';
-        else if (this._overshootX >= EDGE_SNAP_THRESHOLD) snap = 'right';
+        if (cursorY < monitor.y + EDGE_PROXIMITY) snap = 'top';
+        else if (cursorX < area.x + EDGE_PROXIMITY) snap = 'left';
+        else if (cursorX >= area.x + area.width - EDGE_PROXIMITY)
+            snap = 'right';
 
         if (snap === this._snap) return;
         this._snap = snap;
         if (!snap) {
-            this._snapPreview?.hide();
+            Main.wm._hideTilePreview();
             return;
         }
 
-        const half = area.width / 2;
+        const half = Math.floor(area.width / 2);
         const box = {
             top: [area.x, area.y, area.width, area.height],
             left: [area.x, area.y, half, area.height],
-            right: [area.x + half, area.y, half, area.height],
+            right: [area.x + half, area.y, area.width - half, area.height],
         }[snap];
-        if (!this._snapPreview) {
-            this._snapPreview = new St.Widget({
-                reactive: false,
-                style_class: 'tile-preview gie-tile-window-preview',
-                visible: false,
-            });
-            Main.layoutManager.uiGroup.add_child(this._snapPreview);
-        }
-        this._snapPreview.set_position(box[0], box[1]);
-        this._snapPreview.set_size(box[2], box[3]);
-        this._snapPreview.show();
+        Main.wm._showTilePreview(
+            null,
+            window,
+            new Mtk.Rectangle({
+                x: box[0],
+                y: box[1],
+                width: box[2],
+                height: box[3],
+            }),
+            window.get_monitor()
+        );
     }
 
     private _applySnap(window: Meta.Window, snap: EdgeSnap) {

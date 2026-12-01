@@ -1,4 +1,5 @@
 import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import Mtk from 'gi://Mtk';
@@ -9,8 +10,9 @@ import {TouchpadConstants} from '../constants.js';
 import {getWindowUnderPointer} from './utils/windowUnderPointer.js';
 import {getVirtualKeyboard} from './utils/keyboard.js';
 
-// the cursor has to be this close (px) to a screen edge to snap the window, like a mouse drag
-const EDGE_PROXIMITY = 1;
+// same rule as mutter's own edge tiling: the side zones are drag-threshold * 6 px wide
+const DRAG_THRESHOLD_TO_SNAP_ZONE_FACTOR = 6;
+const DEFAULT_DRAG_THRESHOLD = 8;
 // how much of the window (px) stays on screen when the cursor drags it past a side edge
 const KEEP_VISIBLE = 60;
 
@@ -41,6 +43,9 @@ export class WindowDragGestureExtension implements ISubExtension {
     private _dragY = 0;
     private _scale = 1;
     private _snap?: EdgeSnap;
+    private _edgeTiling = true;
+    private _snapZone =
+        DEFAULT_DRAG_THRESHOLD * DRAG_THRESHOLD_TO_SNAP_ZONE_FACTOR;
     private _pointer?: Clutter.VirtualInputDevice;
     private _pointerOffsetX = 0;
     private _pointerOffsetY = 0;
@@ -172,6 +177,7 @@ export class WindowDragGestureExtension implements ISubExtension {
         this._dragX = 0;
         this._dragY = 0;
         this._snap = undefined;
+        this._readEdgeTilingSettings();
         if (this._needsRestore(window)) {
             // restore first; the drag starts from wherever the restored window lands
             this._restoring = true;
@@ -317,6 +323,34 @@ export class WindowDragGestureExtension implements ISubExtension {
         );
     }
 
+    // honour the same preferences mutter uses for mouse drags
+    private _readEdgeTilingSettings() {
+        const read = <T>(
+            schemaId: string,
+            readValue: (settings: Gio.Settings) => T,
+            fallback: T
+        ): T => {
+            try {
+                const source = Gio.SettingsSchemaSource.get_default();
+                if (!source?.lookup(schemaId, true)) return fallback;
+                return readValue(new Gio.Settings({schema_id: schemaId}));
+            } catch (_e) {
+                return fallback;
+            }
+        };
+        this._edgeTiling = read(
+            'org.gnome.mutter',
+            settings => settings.get_boolean('edge-tiling'),
+            true
+        );
+        const dragThreshold = read(
+            'org.gnome.desktop.peripherals.mouse',
+            settings => settings.get_int('drag-threshold'),
+            DEFAULT_DRAG_THRESHOLD
+        );
+        this._snapZone = dragThreshold * DRAG_THRESHOLD_TO_SNAP_ZONE_FACTOR;
+    }
+
     // like dragging by the titlebar: the cursor touching the top edge previews maximize,
     // the left/right edge previews that half, using the shell's own blue tile preview
     private _updateSnap(
@@ -326,11 +360,24 @@ export class WindowDragGestureExtension implements ISubExtension {
         monitor: Mtk.Rectangle,
         area: Mtk.Rectangle
     ) {
+        // same zones as mutter's window drag: the inner vertical edges of the work area
+        // (zone wide) for the halves, the top bar band for maximize; sides win over top
         let snap: EdgeSnap | undefined;
-        if (cursorY < monitor.y + EDGE_PROXIMITY) snap = 'top';
-        else if (cursorX < area.x + EDGE_PROXIMITY) snap = 'left';
-        else if (cursorX >= area.x + area.width - EDGE_PROXIMITY)
-            snap = 'right';
+        if (this._edgeTiling) {
+            if (cursorX >= monitor.x && cursorX < area.x + this._snapZone)
+                snap = 'left';
+            else if (
+                cursorX >= area.x + area.width - this._snapZone &&
+                cursorX < monitor.x + monitor.width
+            )
+                snap = 'right';
+            else if (
+                window.can_maximize() &&
+                cursorY >= monitor.y &&
+                cursorY <= area.y
+            )
+                snap = 'top';
+        }
 
         if (snap === this._snap) return;
         this._snap = snap;

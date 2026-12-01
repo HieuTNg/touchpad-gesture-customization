@@ -10,8 +10,10 @@ import {TouchpadConstants} from '../constants.js';
 import {getWindowUnderPointer} from './utils/windowUnderPointer.js';
 import {getVirtualKeyboard} from './utils/keyboard.js';
 
-// how far (px) the drag has to keep pushing past a screen edge to snap the window
-const EDGE_SNAP_THRESHOLD = 80;
+// how far (px) the cursor has to keep pushing once it touches a screen edge to snap the window
+const EDGE_SNAP_THRESHOLD = 15;
+// how much of the window (px) stays on screen when the cursor drags it past a side edge
+const KEEP_VISIBLE = 60;
 
 type EdgeSnap = 'top' | 'left' | 'right';
 
@@ -34,8 +36,8 @@ export class WindowDragGestureExtension implements ISubExtension {
     private _window?: Meta.Window;
     private _pendingX = 0;
     private _pendingY = 0;
-    private _startX = 0;
-    private _startY = 0;
+    private _startPointerX = 0;
+    private _startPointerY = 0;
     private _dragX = 0;
     private _dragY = 0;
     private _scale = 1;
@@ -208,8 +210,6 @@ export class WindowDragGestureExtension implements ISubExtension {
 
     private _setStartPosition(window: Meta.Window) {
         const rect = window.get_frame_rect();
-        this._startX = rect.x;
-        this._startY = rect.y;
 
         // the pointer keeps its place relative to the window (pulled inside it
         // if the restored window no longer covers the pointer)
@@ -222,6 +222,8 @@ export class WindowDragGestureExtension implements ISubExtension {
             Math.max(py - rect.y, 0),
             rect.height - 1
         );
+        this._startPointerX = rect.x + this._pointerOffsetX;
+        this._startPointerY = rect.y + this._pointerOffsetY;
     }
 
     // leave fullscreen, then maximized; a fullscreen window that was maximized
@@ -276,44 +278,65 @@ export class WindowDragGestureExtension implements ISubExtension {
         if (!window) return;
 
         const rect = window.get_frame_rect();
+        const monitor = global.display.get_monitor_geometry(
+            window.get_monitor()
+        );
         const area = Main.layoutManager.getWorkAreaForMonitor(
             window.get_monitor()
         );
 
-        // keep the window inside the work area (if it is larger, pin it to the top-left)
-        const maxX = Math.max(area.x, area.x + area.width - rect.width);
-        const maxY = Math.max(area.y, area.y + area.height - rect.height);
-        const x = Math.min(Math.max(this._startX + this._dragX, area.x), maxX);
-        const y = Math.min(Math.max(this._startY + this._dragY, area.y), maxY);
+        // the cursor leads: it travels the whole screen and the window follows it
+        const desiredX = this._startPointerX + this._dragX;
+        const desiredY = this._startPointerY + this._dragY;
+        const cursorX = Math.min(
+            Math.max(desiredX, monitor.x),
+            monitor.x + monitor.width - 1
+        );
+        const cursorY = Math.min(
+            Math.max(desiredY, monitor.y),
+            monitor.y + monitor.height - 1
+        );
 
-        // what the clamp swallowed is the push against the edge; it builds up while
+        // what the clamp swallowed is the push against the screen edge; it builds up while
         // the drag keeps going that way and resets as soon as it moves back
         this._overshootX = this._updateOvershoot(
             this._overshootX,
             moveX,
-            this._startX + this._dragX - x
+            desiredX - cursorX
         );
         this._overshootY = this._updateOvershoot(
             this._overshootY,
             moveY,
-            this._startY + this._dragY - y
+            desiredY - cursorY
         );
         this._updateSnap(area);
 
         // store the clamped offset so reversing direction responds immediately
-        this._dragX = x - this._startX;
-        this._dragY = y - this._startY;
+        this._dragX = cursorX - this._startPointerX;
+        this._dragY = cursorY - this._startPointerY;
+
+        // the window may hang off the sides but is never lost: its titlebar stays reachable
+        const x = Math.min(
+            Math.max(
+                cursorX - this._pointerOffsetX,
+                area.x - rect.width + KEEP_VISIBLE
+            ),
+            area.x + area.width - KEEP_VISIBLE
+        );
+        const y = Math.min(
+            Math.max(cursorY - this._pointerOffsetY, area.y),
+            area.y + area.height - KEEP_VISIBLE
+        );
         window.move_frame(true, Math.round(x), Math.round(y));
 
-        // the cursor travels with the window
         this._pointer ??= global.stage.context
             .get_backend()
             .get_default_seat()
             .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
         this._pointer.notify_absolute_motion(
             GLib.get_monotonic_time(),
-            Math.round(x) + this._pointerOffsetX,
-            Math.round(y) + this._pointerOffsetY
+            cursorX,
+            cursorY
         );
     }
 

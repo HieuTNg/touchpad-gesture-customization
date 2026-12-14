@@ -132,36 +132,30 @@ export class WindowDragGestureExtension implements ISubExtension {
             this._state = State.HANDLING;
         }
 
-        switch (phase) {
-            case Clutter.TouchpadGesturePhase.BEGIN:
-            case Clutter.TouchpadGesturePhase.UPDATE: {
-                const speed =
-                    multiplier *
-                    this._scale *
-                    TouchpadConstants.WINDOW_DRAG_MULTIPLIER;
-                this._dragX += dx * speed;
-                this._dragY += dy * speed;
-                // while a maximized window is being restored, just collect the movement
-                if (!this._restoring) this._moveWindow();
-                break;
-            }
-            case Clutter.TouchpadGesturePhase.END:
-            case Clutter.TouchpadGesturePhase.CANCEL: {
-                const window = this._window;
-                const snap = this._snap;
-                this._state = State.NONE;
-                this._cancelRestore();
-                this._window = undefined;
-                this._snap = undefined;
-                Main.wm._hideTilePreview();
-                if (
-                    window &&
-                    snap &&
-                    phase === Clutter.TouchpadGesturePhase.END
-                )
-                    this._applySnap(window, snap);
-                break;
-            }
+        if (
+            phase === Clutter.TouchpadGesturePhase.BEGIN ||
+            phase === Clutter.TouchpadGesturePhase.UPDATE
+        ) {
+            const speed =
+                multiplier *
+                this._scale *
+                TouchpadConstants.WINDOW_DRAG_MULTIPLIER;
+            this._dragX += dx * speed;
+            this._dragY += dy * speed;
+
+            // while a maximized window is being restored, just collect the movement
+            if (!this._restoring) this._moveWindow();
+        } else {
+            // END or CANCEL
+            const window = this._window;
+            const snap = this._snap;
+            this._state = State.NONE;
+            this._cancelRestore();
+            this._window = undefined;
+            this._snap = undefined;
+            Main.wm._hideTilePreview();
+            if (window && snap && phase === Clutter.TouchpadGesturePhase.END)
+                this._applySnap(window, snap);
         }
         return Clutter.EVENT_STOP;
     }
@@ -237,7 +231,7 @@ export class WindowDragGestureExtension implements ISubExtension {
         return (
             window.is_fullscreen() ||
             window.is_maximized() ||
-            window.get_maximize_flags() !== Meta.MaximizeFlags.NONE
+            Number(window.get_maximize_flags()) !== 0
         );
     }
 

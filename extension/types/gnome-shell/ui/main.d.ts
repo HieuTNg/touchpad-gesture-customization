@@ -1,5 +1,6 @@
 declare module 'resource:///org/gnome/shell/ui/main.js' {
     import Meta from 'gi://Meta';
+    import Mtk from 'gi://Mtk';
     import Clutter from 'gi://Clutter';
     import St from 'gi://St';
     import Shell from 'gi://Shell';
@@ -71,6 +72,13 @@ declare module 'resource:///org/gnome/shell/ui/main.js' {
     const wm: WindowManager & {
         skipNextEffect(actor: Meta.WindowActor): void;
         _workspaceAnimation: WorkspaceAnimationController;
+        _showTilePreview(
+            shellwm: null,
+            window: Meta.Window,
+            tileRect: Mtk.Rectangle,
+            monitorIndex: number
+        ): void;
+        _hideTilePreview(): void;
     };
 
     const osdWindowManager: {

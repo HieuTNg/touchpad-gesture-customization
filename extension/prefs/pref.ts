@@ -133,6 +133,12 @@ function bindPrefsSettings(builder: GtkBuilder, settings: Gio.Settings) {
         settings,
         builder
     );
+    display_in_log_scale(
+        'window-drag-speed',
+        'window-drag-speed_display-value',
+        settings,
+        builder
+    );
 
     bind_int_value('alttab-delay', settings, builder);
     bind_int_value('hold-swipe-delay-duration', settings, builder);
@@ -154,6 +160,7 @@ function bindPrefsSettings(builder: GtkBuilder, settings: Gio.Settings) {
     bind_boolean_value('enable-vertical-app-gesture', settings, builder);
 
     bind_boolean_value('allow-minimize-window', settings, builder);
+    bind_boolean_value('tile-gesture-moves-workspace', settings, builder);
     bind_boolean_value('allow-fullscreen-window', settings, builder);
     bind_boolean_value('alttab-all-workspaces', settings, builder);
 

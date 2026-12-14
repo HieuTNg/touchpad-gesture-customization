@@ -29,7 +29,7 @@ The extension supports from GNOME Shell 45 onward. For older version of GNOME, p
 1. Install extension
 
 ```
-git clone https://github.com/HieuTNg/touchpad-gesture-customization.git
+git clone https://github.com/exia-01/touchpad-gesture-customization.git
 cd touchpad-gesture-customization
 npm install
 npm run update
